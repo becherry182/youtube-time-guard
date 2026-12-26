@@ -4,12 +4,15 @@ import android.content.Context
 import android.graphics.PixelFormat
 import android.os.Handler
 import android.os.Looper
+import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.WindowManager
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import com.antigravity.youtubetimeguard.R
 import com.antigravity.youtubetimeguard.data.GuardRepository
 import com.antigravity.youtubetimeguard.data.PinVerifyResult
 import com.antigravity.youtubetimeguard.permissions.PermissionHelper
@@ -21,6 +24,7 @@ class OverlayWindowController(
   private val onBonusTimeGranted: () -> Unit,
 ) {
   private val appContext = context.applicationContext
+  private val themedContext = ContextThemeWrapper(appContext, R.style.Theme_YouTubeTimeGuard)
   private val windowManager = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
   private val repository = GuardRepository.getInstance(appContext)
   private val mainHandler = Handler(Looper.getMainLooper())
@@ -47,7 +51,8 @@ class OverlayWindowController(
       owner.onCreate()
 
       val view =
-        ComposeView(appContext).apply {
+        ComposeView(themedContext).apply {
+          setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
           owner.attachToView(this)
           setContent {
             val config by repository.configFlow.collectAsState()

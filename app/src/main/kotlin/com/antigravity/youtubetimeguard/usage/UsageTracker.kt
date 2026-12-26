@@ -149,37 +149,51 @@ class UsageTracker(private val context: Context) {
 
   /**
    * Detects which package is currently in the foreground when the device screen is interactive.
+   * Uses a 4-hour lookback and tracks per-(package, className) resumes so intra-app activity
+   * switches or long uninterrupted videos never falsely clear YouTube detection.
    */
   fun getCurrentForegroundPackage(): String? {
     if (!powerManager.isInteractive) return null
     if (!PermissionHelper.hasUsageStatsPermission(appContext)) return null
 
-    val now = System.currentTimeMillis()
-    // Look back up to 30 minutes in case the child has been watching a long video without switching activities
-    val lookbackStart = now - 30 * 60 * 1000L
-    val usageEvents = usageStatsManager.queryEvents(lookbackStart, now) ?: return null
+    return try {
+      val now = System.currentTimeMillis()
+      val lookbackStart = now - 4 * 60 * 60 * 1000L
+      val usageEvents = usageStatsManager.queryEvents(lookbackStart, now) ?: return null
 
-    var currentForegroundPkg: String? = null
-    val event = UsageEvents.Event()
-    while (usageEvents.hasNextEvent()) {
-      usageEvents.getNextEvent(event)
-      when (event.eventType) {
-        UsageEvents.Event.ACTIVITY_RESUMED -> {
-          currentForegroundPkg = event.packageName
-        }
-        UsageEvents.Event.SCREEN_NON_INTERACTIVE -> {
-          currentForegroundPkg = null
-        }
-        UsageEvents.Event.ACTIVITY_PAUSED,
-        UsageEvents.Event.ACTIVITY_STOPPED -> {
-          if (currentForegroundPkg == event.packageName) {
-            // Only clear if another activity doesn't immediately resume
+      var currentForegroundPkg: String? = null
+      var currentForegroundCls: String = ""
+      val event = UsageEvents.Event()
+
+      while (usageEvents.hasNextEvent()) {
+        usageEvents.getNextEvent(event)
+        val pkg = event.packageName ?: continue
+        val cls = event.className ?: ""
+        when (event.eventType) {
+          UsageEvents.Event.ACTIVITY_RESUMED -> {
+            currentForegroundPkg = pkg
+            currentForegroundCls = cls
+          }
+          UsageEvents.Event.SCREEN_NON_INTERACTIVE -> {
             currentForegroundPkg = null
+            currentForegroundCls = ""
+          }
+          UsageEvents.Event.ACTIVITY_PAUSED,
+          UsageEvents.Event.ACTIVITY_STOPPED -> {
+            if (
+              currentForegroundPkg == pkg &&
+                (cls.isEmpty() || currentForegroundCls.isEmpty() || cls == currentForegroundCls)
+            ) {
+              currentForegroundPkg = null
+              currentForegroundCls = ""
+            }
           }
         }
       }
+      currentForegroundPkg
+    } catch (_: Exception) {
+      null
     }
-    return currentForegroundPkg
   }
 
   private fun queryYouTubeDurations(
@@ -192,28 +206,32 @@ class UsageTracker(private val context: Context) {
         MonitoredApp.YOUTUBE.packageName,
         MonitoredApp.YOUTUBE_KIDS.packageName,
       )
-    // Query 2 hours earlier than startMs so sessions already running across midnight are captured
-    val queryStart = (startMs - 2 * 60 * 60 * 1000L).coerceAtLeast(0L)
-    val usageEvents = usageStatsManager.queryEvents(queryStart, endMs)
     val rawEvents = mutableListOf<RawUsageEvent>()
-
-    if (usageEvents != null) {
-      val event = UsageEvents.Event()
-      while (usageEvents.hasNextEvent()) {
-        usageEvents.getNextEvent(event)
-        val pkg = event.packageName ?: continue
-        when (event.eventType) {
-          UsageEvents.Event.ACTIVITY_RESUMED -> {
-            rawEvents.add(RawUsageEvent(pkg, event.timeStamp, RawEventType.RESUMED))
-          }
-          UsageEvents.Event.ACTIVITY_PAUSED -> {
-            rawEvents.add(RawUsageEvent(pkg, event.timeStamp, RawEventType.PAUSED))
-          }
-          UsageEvents.Event.SCREEN_NON_INTERACTIVE -> {
-            rawEvents.add(RawUsageEvent(pkg, event.timeStamp, RawEventType.SCREEN_OFF))
+    try {
+      // Query 2 hours earlier than startMs so sessions already running across midnight are captured
+      val queryStart = (startMs - 2 * 60 * 60 * 1000L).coerceAtLeast(0L)
+      val usageEvents = usageStatsManager.queryEvents(queryStart, endMs)
+      if (usageEvents != null) {
+        val event = UsageEvents.Event()
+        while (usageEvents.hasNextEvent()) {
+          usageEvents.getNextEvent(event)
+          val pkg = event.packageName ?: continue
+          val cls = event.className ?: ""
+          when (event.eventType) {
+            UsageEvents.Event.ACTIVITY_RESUMED -> {
+              rawEvents.add(RawUsageEvent(pkg, event.timeStamp, RawEventType.RESUMED, cls))
+            }
+            UsageEvents.Event.ACTIVITY_PAUSED -> {
+              rawEvents.add(RawUsageEvent(pkg, event.timeStamp, RawEventType.PAUSED, cls))
+            }
+            UsageEvents.Event.SCREEN_NON_INTERACTIVE -> {
+              rawEvents.add(RawUsageEvent(pkg, event.timeStamp, RawEventType.SCREEN_OFF, cls))
+            }
           }
         }
       }
+    } catch (_: Exception) {
+      // Fall back to saved snapshots if OEM throws on UsageEvents query
     }
 
     val calculated =

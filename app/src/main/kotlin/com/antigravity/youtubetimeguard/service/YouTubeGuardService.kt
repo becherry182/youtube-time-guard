@@ -40,6 +40,7 @@ class YouTubeGuardService : Service() {
 
   private var lastNotifiedStatusMinute: Int = -1
   private var lastEyeBreakNotifiedActive: Boolean = false
+  private var lastKnownForegroundPkg: String? = null
 
   override fun onCreate() {
     super.onCreate()
@@ -71,14 +72,19 @@ class YouTubeGuardService : Service() {
         remainingMinutes = summary.remainingMinutesCeil,
       )
 
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-      startForeground(
-        NotificationHelper.NOTIFICATION_ID_MONITOR,
-        notification,
-        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-      )
-    } else {
-      startForeground(NotificationHelper.NOTIFICATION_ID_MONITOR, notification)
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        startForeground(
+          NotificationHelper.NOTIFICATION_ID_MONITOR,
+          notification,
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+        )
+      } else {
+        startForeground(NotificationHelper.NOTIFICATION_ID_MONITOR, notification)
+      }
+    } catch (_: Exception) {
+      stopGuardService()
+      return START_NOT_STICKY
     }
 
     startMonitoringLoopIfNeeded()
@@ -99,30 +105,43 @@ class YouTubeGuardService : Service() {
 
           val isScreenOn = powerManager.isInteractive
           if (!isScreenOn) {
+            lastKnownForegroundPkg = null
             overlayController.hide()
             delay(IDLE_POLL_INTERVAL_MS)
             continue
           }
 
           val summary = usageTracker.getTodaySummary(config)
-          val foregroundPkg = usageTracker.getCurrentForegroundPackage()
+          val detectedPkg = usageTracker.getCurrentForegroundPackage()
+          val foregroundPkg =
+            if (detectedPkg != null) {
+              lastKnownForegroundPkg = detectedPkg
+              detectedPkg
+            } else {
+              lastKnownForegroundPkg
+            }
+
           val monitoredPkgs = config.activeMonitoredPackages()
           val isWatchingYouTubeNow = foregroundPkg != null && foregroundPkg in monitoredPkgs
 
           // Update ongoing notification once per watched minute change
           if (summary.watchedMinutes != lastNotifiedStatusMinute) {
             lastNotifiedStatusMinute = summary.watchedMinutes
-            val notificationManager =
-              getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            notificationManager.notify(
-              NotificationHelper.NOTIFICATION_ID_MONITOR,
-              NotificationHelper.buildOngoingMonitorNotification(
-                context = this@YouTubeGuardService,
-                watchedMinutes = summary.watchedMinutes,
-                limitMinutes = config.effectiveDailyLimitMinutes,
-                remainingMinutes = summary.remainingMinutesCeil,
-              ),
-            )
+            try {
+              val notificationManager =
+                getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+              notificationManager.notify(
+                NotificationHelper.NOTIFICATION_ID_MONITOR,
+                NotificationHelper.buildOngoingMonitorNotification(
+                  context = this@YouTubeGuardService,
+                  watchedMinutes = summary.watchedMinutes,
+                  limitMinutes = config.effectiveDailyLimitMinutes,
+                  remainingMinutes = summary.remainingMinutesCeil,
+                ),
+              )
+            } catch (_: Exception) {
+              // Ignore notification update errors on restricted OEM states
+            }
           }
 
           // Check Early Warning threshold
@@ -193,7 +212,6 @@ class YouTubeGuardService : Service() {
               )
             }
           } else if (!isWatchingYouTubeNow && foregroundPkg != packageName) {
-            // Hide overlay once child exits YouTube to Home launcher or another allowed app
             overlayController.hide()
           }
 
@@ -205,7 +223,11 @@ class YouTubeGuardService : Service() {
   private fun stopGuardService() {
     overlayController.hide()
     _isRunning.value = false
-    stopForeground(STOP_FOREGROUND_REMOVE)
+    try {
+      stopForeground(STOP_FOREGROUND_REMOVE)
+    } catch (_: Exception) {
+      // Service may not be in foreground state
+    }
     stopSelf()
   }
 
@@ -242,14 +264,22 @@ class YouTubeGuardService : Service() {
       val appContext = context.applicationContext
       val repo = GuardRepository.getInstance(appContext)
       val cfg = repo.currentConfig
-      if (cfg.isPinSet && cfg.isMonitoringEnabled && PermissionHelper.hasUsageStatsPermission(appContext)) {
-        val intent =
-          Intent(appContext, YouTubeGuardService::class.java).apply { action = ACTION_START }
-        ContextCompat.startForegroundService(appContext, intent)
-      } else if (_isRunning.value) {
-        val intent =
-          Intent(appContext, YouTubeGuardService::class.java).apply { action = ACTION_STOP }
-        appContext.startService(intent)
+      try {
+        if (
+          cfg.isPinSet &&
+            cfg.isMonitoringEnabled &&
+            PermissionHelper.hasUsageStatsPermission(appContext)
+        ) {
+          val intent =
+            Intent(appContext, YouTubeGuardService::class.java).apply { action = ACTION_START }
+          ContextCompat.startForegroundService(appContext, intent)
+        } else if (_isRunning.value) {
+          val intent =
+            Intent(appContext, YouTubeGuardService::class.java).apply { action = ACTION_STOP }
+          appContext.startService(intent)
+        }
+      } catch (_: Exception) {
+        // Safely handle ForegroundServiceStartNotAllowedException on Android 12+ background starts
       }
     }
   }

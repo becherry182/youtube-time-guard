@@ -146,4 +146,32 @@ class YouTubeTimeGuardUnitTest {
     assertEquals(25 * 60_000L, durations[yt])
     assertEquals(12 * 60_000L, durations[kids])
   }
+
+  @Test
+  fun usageIntervalCalculator_ignoresDelayedPauseFromPreviousActivityInSamePackage() {
+    val yt = MonitoredApp.YOUTUBE.packageName
+    val targets = setOf(yt)
+    val start = 20_000_000L
+    val end = start + 30 * 60_000L
+
+    val events =
+      listOf(
+        RawUsageEvent(yt, start, RawEventType.RESUMED, "com.youtube.HomeActivity"),
+        // User opens video player activity; HomeActivity fires delayed PAUSED 2 seconds later
+        RawUsageEvent(yt, start + 5 * 60_000L, RawEventType.RESUMED, "com.youtube.WatchActivity"),
+        RawUsageEvent(yt, start + 5 * 60_000L + 2_000L, RawEventType.PAUSED, "com.youtube.HomeActivity"),
+        // User finally pauses WatchActivity at +20m
+        RawUsageEvent(yt, start + 20 * 60_000L, RawEventType.PAUSED, "com.youtube.WatchActivity"),
+      )
+
+    val durations =
+      UsageIntervalCalculator.calculateDurationsByPackage(
+        events = events,
+        targetPackages = targets,
+        windowStartMs = start,
+        windowEndMs = end,
+      )
+
+    assertEquals(20 * 60_000L, durations[yt])
+  }
 }

@@ -45,10 +45,13 @@ enum class AppTab(
 }
 
 @Composable
-fun GuardApp(
-  viewModel: GuardViewModel = viewModel(),
-) {
+fun GuardApp() {
   val context = LocalContext.current
+  val app = context.applicationContext as android.app.Application
+  val viewModel: GuardViewModel =
+    viewModel(
+      factory = androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(app)
+    )
   val lifecycleOwner = LocalLifecycleOwner.current
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 

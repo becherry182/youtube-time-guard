@@ -10,11 +10,15 @@ data class RawUsageEvent(
   val packageName: String,
   val timestampMs: Long,
   val type: RawEventType,
+  val className: String = "",
 )
 
 /**
  * Pure, deterministic calculator that reconstructs exact per-package foreground durations
  * within a [windowStartMs, windowEndMs] window from Android UsageEvents.
+ *
+ * Properly handles intra-app Activity transitions where Activity B resumes before Activity A
+ * emits its delayed PAUSED event.
  */
 object UsageIntervalCalculator {
   private const val MAX_ORPHAN_SESSION_MS = 3 * 60 * 60 * 1000L // 3h safety cap for unclosed sessions
@@ -31,6 +35,7 @@ object UsageIntervalCalculator {
 
     val totals = targetPackages.associateWith { 0L }.toMutableMap()
     var activePackage: String? = null
+    var activeClassName: String = ""
     var activeStartMs: Long = windowStartMs
 
     val sorted = events.sortedBy { it.timestampMs }
@@ -46,6 +51,7 @@ object UsageIntervalCalculator {
         }
       }
       activePackage = null
+      activeClassName = ""
     }
 
     for (event in sorted) {
@@ -62,16 +68,23 @@ object UsageIntervalCalculator {
             activePackage = event.packageName
             activeStartMs = maxOf(event.timestampMs, windowStartMs)
           }
+          activeClassName = event.className
         }
         RawEventType.PAUSED -> {
           if (activePackage == event.packageName) {
-            closeActiveSession(event.timestampMs)
+            // Ignore delayed PAUSED from a previous Activity inside the same package
+            val sameActivityOrUnknown =
+              event.className.isEmpty() ||
+                activeClassName.isEmpty() ||
+                event.className == activeClassName
+            if (sameActivityOrUnknown) {
+              closeActiveSession(event.timestampMs)
+            }
           }
         }
       }
     }
 
-    // If a target app is still active at windowEndMs (e.g. currently watching right now)
     if (activePackage != null) {
       closeActiveSession(windowEndMs)
     }
