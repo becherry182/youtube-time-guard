@@ -70,6 +70,7 @@ fun ParentSettingsScreen(
     (allow: Boolean, bonusMinutes: Int, maxPerDay: Int, difficulty: MathDifficulty) -> Unit,
   onChangePin: (String) -> Boolean,
   onResetTodayBonus: () -> Unit,
+  onSwitchToParentRemoteMode: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   if (!isUnlocked) {
@@ -448,6 +449,16 @@ fun ParentSettingsScreen(
             Spacer(modifier = Modifier.width(6.dp))
             Text("Xóa +${config.bonusMinutesToday}p thưởng")
           }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+        OutlinedButton(
+          onClick = onSwitchToParentRemoteMode,
+          modifier = Modifier.fillMaxWidth(),
+          shape = RoundedCornerShape(14.dp),
+        ) {
+          Text("Chuyển máy này sang chế độ Máy Cha Mẹ (Khóa từ xa)")
         }
       }
     }

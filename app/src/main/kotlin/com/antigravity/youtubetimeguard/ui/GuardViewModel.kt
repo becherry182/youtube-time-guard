@@ -11,7 +11,13 @@ import com.antigravity.youtubetimeguard.domain.MathDifficulty
 import com.antigravity.youtubetimeguard.domain.MonitoredApp
 import com.antigravity.youtubetimeguard.permissions.PermissionHelper
 import com.antigravity.youtubetimeguard.permissions.PermissionStatus
+import com.antigravity.youtubetimeguard.remote.ChildSyncPayload
+import com.antigravity.youtubetimeguard.remote.DeviceRole
+import com.antigravity.youtubetimeguard.remote.PairingCodeGenerator
+import com.antigravity.youtubetimeguard.remote.RemoteResult
+import com.antigravity.youtubetimeguard.remote.RemoteSyncClient
 import com.antigravity.youtubetimeguard.service.YouTubeGuardService
+import com.antigravity.youtubetimeguard.ui.remote.RemoteParentUiState
 import com.antigravity.youtubetimeguard.usage.DailyUsageRecord
 import com.antigravity.youtubetimeguard.usage.TodayUsageSummary
 import com.antigravity.youtubetimeguard.usage.UsageTracker
@@ -20,6 +26,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
@@ -57,6 +64,15 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
       MonitoredApp.isPackageInstalled(appContext, MonitoredApp.YOUTUBE.packageName) to
         MonitoredApp.isPackageInstalled(appContext, MonitoredApp.YOUTUBE_KIDS.packageName)
     )
+
+  private val _remoteParentState =
+    MutableStateFlow(
+      RemoteParentUiState(
+        linkedPairCode = repository.currentConfig.parentLinkedPairCode,
+        isLinked = repository.currentConfig.hasLinkedChildInParentMode,
+      )
+    )
+  val remoteParentState: StateFlow<RemoteParentUiState> = _remoteParentState.asStateFlow()
 
   val uiState: StateFlow<GuardUiState> =
     combine(
@@ -97,25 +113,54 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       while (isActive) {
         delay(4_000L)
-        refreshUsageOnly()
+        if (repository.currentConfig.deviceRole == DeviceRole.CHILD) {
+          refreshUsageOnly()
+        }
       }
     }
   }
 
+  fun selectDeviceRole(role: DeviceRole) {
+    repository.setDeviceRole(role)
+    parentUnlockedFlow.value = false
+    YouTubeGuardService.syncServiceState(appContext)
+    if (role == DeviceRole.PARENT) {
+      val cfg = repository.currentConfig
+      _remoteParentState.value =
+        RemoteParentUiState(
+          linkedPairCode = cfg.parentLinkedPairCode,
+          isLinked = cfg.hasLinkedChildInParentMode,
+        )
+      if (cfg.hasLinkedChildInParentMode) {
+        refreshLinkedChildStatus()
+      }
+    } else if (role == DeviceRole.CHILD) {
+      refreshAll()
+    }
+  }
+
   fun refreshAll() {
+    val cfg = repository.currentConfig
     permissionsFlow.value = PermissionHelper.checkAll(appContext)
     installedAppsFlow.value =
       MonitoredApp.isPackageInstalled(appContext, MonitoredApp.YOUTUBE.packageName) to
         MonitoredApp.isPackageInstalled(appContext, MonitoredApp.YOUTUBE_KIDS.packageName)
     YouTubeGuardService.syncServiceState(appContext)
-    viewModelScope.launch {
-      val cfg = repository.currentConfig
-      val (today, history) =
-        withContext(Dispatchers.IO) {
-          usageTracker.getTodaySummary(cfg) to usageTracker.getSevenDayHistory(cfg)
+
+    if (cfg.deviceRole == DeviceRole.CHILD) {
+      viewModelScope.launch {
+        val (today, history) =
+          withContext(Dispatchers.IO) {
+            usageTracker.getTodaySummary(cfg) to usageTracker.getSevenDayHistory(cfg)
+          }
+        todaySummaryFlow.value = today
+        historyFlow.value = history
+        if (cfg.isPinSet) {
+          syncChildToCloud(cfg, today)
         }
-      todaySummaryFlow.value = today
-      historyFlow.value = history
+      }
+    } else if (cfg.deviceRole == DeviceRole.PARENT && cfg.hasLinkedChildInParentMode) {
+      refreshLinkedChildStatus()
     }
   }
 
@@ -123,6 +168,169 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
     val cfg = repository.currentConfig
     val today = withContext(Dispatchers.IO) { usageTracker.getTodaySummary(cfg) }
     todaySummaryFlow.value = today
+    // If service isn't running yet (e.g. before permissions are granted), keep syncing from UI
+    if (cfg.isPinSet && !YouTubeGuardService.isRunning.value) {
+      syncChildToCloud(cfg, today)
+    }
+  }
+
+  private suspend fun syncChildToCloud(cfg: GuardConfig, summary: TodayUsageSummary) {
+    if (cfg.pairCode.length != 6 || cfg.childDeviceToken.length < 16 || !cfg.isPinSet) return
+    val payload =
+      ChildSyncPayload(
+        pairCode = cfg.pairCode,
+        childToken = cfg.childDeviceToken,
+        pinSalt = cfg.pinSalt,
+        pinHash = cfg.pinHash,
+        childName = cfg.childDisplayName,
+        youtubeMinutes = (summary.youtubeMs / 60_000L).toInt(),
+        youtubeKidsMinutes = (summary.youtubeKidsMs / 60_000L).toInt(),
+        watchedMinutes = summary.watchedMinutes,
+        dailyLimitMinutes = cfg.dailyLimitMinutes,
+        bonusMinutesToday = cfg.bonusMinutesToday,
+        effectiveLimitMinutes = cfg.effectiveDailyLimitMinutes,
+        isWatchingYouTube = false,
+        activeAppName = "",
+        isDailyLimitReached = summary.isLimitReached,
+        isEyeBreakActive = YouTubeGuardService.eyeBreakState.value.isEyeBreakActive,
+      )
+    val res = withContext(Dispatchers.IO) { RemoteSyncClient.syncChildState(payload) }
+    if (res is RemoteResult.Success) {
+      repository.applyRemoteLockStateFromServer(
+        remoteLocked = res.data.remoteLocked,
+        message = res.data.remoteLockMessage,
+        lockedAtMs = res.data.remoteLockedAtMs,
+        commandVersion = res.data.commandVersion,
+      )
+    }
+  }
+
+  fun connectToChildDevice(pairCodeRaw: String, pin: String) {
+    val pairCode = PairingCodeGenerator.normalize(pairCodeRaw)
+    if (!PairingCodeGenerator.isValidCode(pairCode)) {
+      _remoteParentState.value =
+        _remoteParentState.value.copy(
+          errorMessage = "Mã ghép nối chưa hợp lệ (phải gồm 6 ký tự trên máy con)."
+        )
+      return
+    }
+    _remoteParentState.value =
+      _remoteParentState.value.copy(isLoading = true, errorMessage = null, actionFeedback = null)
+
+    viewModelScope.launch {
+      when (
+        val res = withContext(Dispatchers.IO) { RemoteSyncClient.fetchParentStatus(pairCode, pin) }
+      ) {
+        is RemoteResult.Success -> {
+          repository.saveParentLinkedChild(pairCode, pin)
+          _remoteParentState.value =
+            RemoteParentUiState(
+              linkedPairCode = pairCode,
+              isLinked = true,
+              isLoading = false,
+              status = res.data,
+              actionFeedback = "Đã kết nối thành công tới ${res.data.childName}!",
+            )
+        }
+        is RemoteResult.Error -> {
+          _remoteParentState.value =
+            _remoteParentState.value.copy(
+              isLoading = false,
+              errorMessage = res.messageVi,
+            )
+        }
+      }
+    }
+  }
+
+  fun refreshLinkedChildStatus() {
+    val cfg = repository.currentConfig
+    if (!cfg.hasLinkedChildInParentMode) return
+
+    viewModelScope.launch {
+      val current = _remoteParentState.value
+      if (current.status == null) {
+        _remoteParentState.value = current.copy(isLoading = true)
+      }
+      when (
+        val res =
+          withContext(Dispatchers.IO) {
+            RemoteSyncClient.fetchParentStatus(cfg.parentLinkedPairCode, cfg.parentLinkedPin)
+          }
+      ) {
+        is RemoteResult.Success -> {
+          _remoteParentState.value =
+            _remoteParentState.value.copy(
+              linkedPairCode = cfg.parentLinkedPairCode,
+              isLinked = true,
+              isLoading = false,
+              status = res.data,
+              errorMessage = null,
+            )
+        }
+        is RemoteResult.Error -> {
+          _remoteParentState.value =
+            _remoteParentState.value.copy(
+              isLoading = false,
+              errorMessage = res.messageVi,
+            )
+        }
+      }
+    }
+  }
+
+  fun sendRemoteLockCommand(locked: Boolean, message: String) {
+    val cfg = repository.currentConfig
+    if (!cfg.hasLinkedChildInParentMode) return
+
+    _remoteParentState.value =
+      _remoteParentState.value.copy(
+        isSendingCommand = true,
+        errorMessage = null,
+        actionFeedback = null,
+      )
+
+    viewModelScope.launch {
+      when (
+        val res =
+          withContext(Dispatchers.IO) {
+            RemoteSyncClient.setRemoteLock(
+              pairCode = cfg.parentLinkedPairCode,
+              pin = cfg.parentLinkedPin,
+              locked = locked,
+              message = message,
+            )
+          }
+      ) {
+        is RemoteResult.Success -> {
+          val feedback =
+            if (locked) {
+              "Đã gửi lệnh KHÓA YouTube tới máy con! Hiệu lực trong vài giây."
+            } else {
+              "Đã gửi lệnh MỞ KHÓA YouTube tới máy con."
+            }
+          _remoteParentState.value =
+            _remoteParentState.value.copy(
+              isSendingCommand = false,
+              status = res.data,
+              errorMessage = null,
+              actionFeedback = feedback,
+            )
+        }
+        is RemoteResult.Error -> {
+          _remoteParentState.value =
+            _remoteParentState.value.copy(
+              isSendingCommand = false,
+              errorMessage = res.messageVi,
+            )
+        }
+      }
+    }
+  }
+
+  fun disconnectParentDevice() {
+    repository.clearParentLinkedChild()
+    _remoteParentState.value = RemoteParentUiState(isLinked = false)
   }
 
   fun completeInitialSetup(pin: String, initialDailyLimitMinutes: Int): Boolean {
@@ -148,7 +356,11 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun changeParentPin(newPin: String): Boolean {
-    return repository.setupOrUpdatePin(newPin)
+    val ok = repository.setupOrUpdatePin(newPin)
+    if (ok) {
+      refreshAll()
+    }
+    return ok
   }
 
   fun setMonitoringEnabled(enabled: Boolean) {

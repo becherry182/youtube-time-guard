@@ -19,6 +19,7 @@ object NotificationHelper {
   const val NOTIFICATION_ID_EARLY_WARNING = 1002
   const val NOTIFICATION_ID_LIMIT_REACHED = 1003
   const val NOTIFICATION_ID_EYE_BREAK = 1004
+  const val NOTIFICATION_ID_REMOTE_LOCK = 1005
 
   fun ensureChannelsCreated(context: Context) {
     val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -36,10 +37,10 @@ object NotificationHelper {
     val alertChannel =
       NotificationChannel(
         CHANNEL_ALERTS,
-        "Cảnh báo sắp hết giờ & nhắc nghỉ mắt",
+        "Cảnh báo sắp hết giờ, khóa từ xa & nghỉ mắt",
         NotificationManager.IMPORTANCE_HIGH,
       ).apply {
-        description = "Cảnh báo trước khi hết giờ xem YouTube và nhắc nhở nghỉ mắt định kỳ"
+        description = "Cảnh báo trước khi hết giờ, lệnh khóa từ xa của cha mẹ và nhắc nghỉ mắt"
         enableVibration(true)
       }
 
@@ -52,14 +53,16 @@ object NotificationHelper {
     watchedMinutes: Int,
     limitMinutes: Int,
     remainingMinutes: Int,
+    isRemoteLocked: Boolean = false,
   ): Notification {
     ensureChannelsCreated(context)
     val openAppIntent = createOpenMainPendingIntent(context)
     val statusText =
-      if (remainingMinutes > 0) {
-        "Đã xem $watchedMinutes/$limitMinutes phút hôm nay • Còn $remainingMinutes phút"
-      } else {
-        "Đã hết giờ xem hôm nay ($watchedMinutes/$limitMinutes phút) • Đang khóa YouTube"
+      when {
+        isRemoteLocked -> "Cha mẹ đang khóa YouTube từ xa • Đã xem $watchedMinutes/$limitMinutes phút"
+        remainingMinutes > 0 ->
+          "Đã xem $watchedMinutes/$limitMinutes phút hôm nay • Còn $remainingMinutes phút"
+        else -> "Đã hết giờ xem hôm nay ($watchedMinutes/$limitMinutes phút) • Đang khóa YouTube"
       }
 
     return NotificationCompat.Builder(context, CHANNEL_MONITOR)
@@ -97,6 +100,31 @@ object NotificationHelper {
         .build()
 
     manager.notify(NOTIFICATION_ID_EARLY_WARNING, notification)
+  }
+
+  fun sendRemoteLockNotification(context: Context, parentMessage: String) {
+    if (!PermissionHelper.hasNotificationPermission(context)) return
+    ensureChannelsCreated(context)
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    val body =
+      if (parentMessage.isNotBlank()) {
+        "Lời nhắn từ cha mẹ: \"$parentMessage\""
+      } else {
+        "Cha mẹ đã tạm khóa YouTube & YouTube Kids từ xa. Hãy nghỉ ngơi nhé!"
+      }
+
+    val notification =
+      NotificationCompat.Builder(context, CHANNEL_ALERTS)
+        .setSmallIcon(R.drawable.ic_shield_notification)
+        .setContentTitle("Cha mẹ đã khóa YouTube từ xa")
+        .setContentText(body)
+        .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+        .setPriority(NotificationCompat.PRIORITY_HIGH)
+        .setAutoCancel(true)
+        .setContentIntent(createOpenMainPendingIntent(context))
+        .build()
+
+    manager.notify(NOTIFICATION_ID_REMOTE_LOCK, notification)
   }
 
   fun sendEyeBreakNotification(context: Context, intervalMinutes: Int, breakSeconds: Int) {

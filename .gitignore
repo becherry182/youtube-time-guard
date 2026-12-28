@@ -16,3 +16,5 @@ local.properties
 app/build/
 *.apk
 !releases/*.apk
+remote-backend/node_modules/
+.firebaserc

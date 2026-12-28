@@ -102,6 +102,11 @@ fun DashboardScreen(
     // Top Status Banner
     StatusHeaderCard(uiState = uiState)
 
+    // Active Remote Lock Banner (if parent remotely locked this device)
+    if (uiState.config.isRemoteLocked) {
+      ActiveRemoteLockAlertCard(message = uiState.config.remoteLockMessage)
+    }
+
     // System Permissions Checklist (shows prominently if missing, compact green badge if complete)
     PermissionsChecklistCard(
       permissions = uiState.permissions,
@@ -115,6 +120,14 @@ fun DashboardScreen(
       summary = uiState.todaySummary,
       config = uiState.config,
     )
+
+    // Family Remote Pairing Code Card
+    if (uiState.config.pairCode.length == 6) {
+      ChildPairingCodeCard(
+        pairCode = uiState.config.pairCode,
+        lastSyncMs = uiState.config.lastRemoteSyncMs,
+      )
+    }
 
     // Per-App Breakdown: YouTube vs YouTube Kids
     Row(
@@ -153,6 +166,7 @@ fun DashboardScreen(
       onOpenMathChallenge = { showMathSheet = true },
       onPreviewLimitOverlay = { onPreviewOverlay(OverlayMode.DAILY_LIMIT_REACHED) },
       onPreviewEyeBreakOverlay = { onPreviewOverlay(OverlayMode.EYE_BREAK) },
+      onPreviewRemoteLockOverlay = { onPreviewOverlay(OverlayMode.REMOTE_LOCKED) },
     )
   }
 
@@ -590,12 +604,137 @@ private fun EyeBreakStatusCard(uiState: GuardUiState) {
 }
 
 @Composable
+private fun ActiveRemoteLockAlertCard(message: String) {
+  Card(
+    modifier = Modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(20.dp),
+    colors = CardDefaults.cardColors(containerColor = DangerCoral.copy(alpha = 0.14f)),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(16.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Icon(
+        imageVector = Icons.Filled.Lock,
+        contentDescription = null,
+        tint = DangerCoral,
+        modifier = Modifier.size(28.dp),
+      )
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+          text = "Cha mẹ đang khóa YouTube từ xa",
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.ExtraBold,
+          color = DangerCoral,
+        )
+        Text(
+          text =
+            if (message.isNotBlank()) "Lời nhắn: “$message”"
+            else "YouTube & YouTube Kids đang bị khóa cho đến khi cha mẹ mở khóa lại.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun ChildPairingCodeCard(
+  pairCode: String,
+  lastSyncMs: Long,
+) {
+  val context = androidx.compose.ui.platform.LocalContext.current
+  var copied by remember { mutableStateOf(false) }
+  val formattedCode =
+    com.antigravity.youtubetimeguard.remote.PairingCodeGenerator.formatSpaced(pairCode)
+  val isSynced = lastSyncMs > 0L
+
+  Card(
+    modifier = Modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(20.dp),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Text(
+          text = "Mã ghép nối Máy Cha Mẹ",
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.Bold,
+        )
+        Surface(
+          color = (if (isSynced) SafeEmerald else WarningAmber).copy(alpha = 0.14f),
+          shape = RoundedCornerShape(50),
+        ) {
+          Text(
+            text = if (isSynced) "Đã đồng bộ đám mây" else "Đang kết nối...",
+            color = if (isSynced) SafeEmerald else WarningAmber,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+          )
+        }
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Surface(
+          color = MaterialTheme.colorScheme.primaryContainer,
+          shape = RoundedCornerShape(14.dp),
+        ) {
+          Text(
+            text = formattedCode,
+            fontSize = 24.sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = 3.sp,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+          )
+        }
+
+        FilledTonalButton(
+          onClick = {
+            val cm =
+              context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("PairCode", pairCode))
+            copied = true
+          },
+          shape = RoundedCornerShape(14.dp),
+        ) {
+          Text(if (copied) "Đã sao chép!" else "Sao chép mã")
+        }
+      }
+
+      Text(
+        text =
+          "Trên điện thoại của cha mẹ, chọn chế độ Máy Cha Mẹ rồi nhập mã $formattedCode kèm Mã PIN 4 số để xem giờ và khóa YouTube từ xa.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+  }
+}
+
+@Composable
 private fun QuickActionsCard(
   config: GuardConfig,
   onOpenPinBonus: () -> Unit,
   onOpenMathChallenge: () -> Unit,
   onPreviewLimitOverlay: () -> Unit,
   onPreviewEyeBreakOverlay: () -> Unit,
+  onPreviewRemoteLockOverlay: () -> Unit,
 ) {
   Card(
     modifier = Modifier.fillMaxWidth(),
@@ -678,6 +817,20 @@ private fun QuickActionsCard(
           Spacer(modifier = Modifier.width(6.dp))
           Text("Thử nhắc nghỉ mắt", fontSize = 12.sp)
         }
+      }
+
+      OutlinedButton(
+        onClick = onPreviewRemoteLockOverlay,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Filled.Lock,
+          contentDescription = null,
+          modifier = Modifier.size(16.dp),
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text("Xem thử màn hình Khóa từ xa của Cha mẹ", fontSize = 12.sp)
       }
     }
   }

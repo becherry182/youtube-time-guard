@@ -12,10 +12,15 @@ import androidx.core.content.ContextCompat
 import com.antigravity.youtubetimeguard.data.GuardRepository
 import com.antigravity.youtubetimeguard.domain.ContinuousSessionTracker
 import com.antigravity.youtubetimeguard.domain.EyeBreakSessionState
+import com.antigravity.youtubetimeguard.domain.MonitoredApp
 import com.antigravity.youtubetimeguard.overlay.OverlayDisplayState
 import com.antigravity.youtubetimeguard.overlay.OverlayMode
 import com.antigravity.youtubetimeguard.overlay.OverlayWindowController
 import com.antigravity.youtubetimeguard.permissions.PermissionHelper
+import com.antigravity.youtubetimeguard.remote.ChildSyncPayload
+import com.antigravity.youtubetimeguard.remote.DeviceRole
+import com.antigravity.youtubetimeguard.remote.RemoteResult
+import com.antigravity.youtubetimeguard.remote.RemoteSyncClient
 import com.antigravity.youtubetimeguard.usage.UsageTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,8 +44,10 @@ class YouTubeGuardService : Service() {
   private lateinit var overlayController: OverlayWindowController
 
   private var lastNotifiedStatusMinute: Int = -1
+  private var lastNotifiedRemoteLocked: Boolean = false
   private var lastEyeBreakNotifiedActive: Boolean = false
   private var lastKnownForegroundPkg: String? = null
+  private var lastCloudSyncEpochMs: Long = 0L
 
   override fun onCreate() {
     super.onCreate()
@@ -52,6 +59,14 @@ class YouTubeGuardService : Service() {
         context = this,
         onSkipEyeBreakApproved = { sessionTracker.skipActiveBreakByParent() },
         onBonusTimeGranted = { lastNotifiedStatusMinute = -1 },
+        onRemoteLockClearedByPin = { pin ->
+          val cfg = repository.currentConfig
+          if (cfg.pairCode.length == 6 && cfg.childDeviceToken.length >= 16) {
+            serviceScope.launch(Dispatchers.IO) {
+              RemoteSyncClient.acknowledgeLocalPinUnlock(cfg.pairCode, cfg.childDeviceToken, pin)
+            }
+          }
+        },
       )
     _isRunning.value = true
   }
@@ -70,6 +85,7 @@ class YouTubeGuardService : Service() {
         watchedMinutes = summary.watchedMinutes,
         limitMinutes = config.effectiveDailyLimitMinutes,
         remainingMinutes = summary.remainingMinutesCeil,
+        isRemoteLocked = config.isRemoteLocked,
       )
 
     try {
@@ -96,22 +112,36 @@ class YouTubeGuardService : Service() {
     monitorJob =
       serviceScope.launch {
         while (isActive) {
-          val config = repository.currentConfig
-          if (!config.isMonitoringEnabled || !config.isPinSet) {
+          var config = repository.currentConfig
+          if (
+            config.deviceRole != DeviceRole.CHILD ||
+              !config.isMonitoringEnabled ||
+              !config.isPinSet
+          ) {
             overlayController.hide()
             stopGuardService()
             break
           }
 
           val isScreenOn = powerManager.isInteractive
+          val summary = usageTracker.getTodaySummary(config)
+
           if (!isScreenOn) {
             lastKnownForegroundPkg = null
             overlayController.hide()
+            // Still sync heartbeat every 20s while screen is off so parent sees online status & can pre-lock
+            syncWithCloudIfDue(
+              config = config,
+              summary = summary,
+              isWatchingYouTubeNow = false,
+              activeAppName = "",
+              isEyeBreakActive = false,
+              intervalMs = IDLE_CLOUD_SYNC_INTERVAL_MS,
+            )
             delay(IDLE_POLL_INTERVAL_MS)
             continue
           }
 
-          val summary = usageTracker.getTodaySummary(config)
           val detectedPkg = usageTracker.getCurrentForegroundPackage()
           val foregroundPkg =
             if (detectedPkg != null) {
@@ -123,10 +153,39 @@ class YouTubeGuardService : Service() {
 
           val monitoredPkgs = config.activeMonitoredPackages()
           val isWatchingYouTubeNow = foregroundPkg != null && foregroundPkg in monitoredPkgs
+          val activeAppName = MonitoredApp.fromPackage(foregroundPkg)?.displayName ?: ""
 
-          // Update ongoing notification once per watched minute change
-          if (summary.watchedMinutes != lastNotifiedStatusMinute) {
+          // Update Continuous Eye-Break Session Tracker
+          val eyeState =
+            sessionTracker.onTick(
+              nowEpochMs = System.currentTimeMillis(),
+              isWatchingMonitoredApp =
+                isWatchingYouTubeNow && !summary.isLimitReached && !config.isRemoteLocked,
+              eyeBreakEnabled = config.eyeBreakEnabled,
+              intervalMinutes = config.eyeBreakIntervalMinutes,
+              breakDurationSeconds = config.eyeBreakDurationSeconds,
+            )
+          _eyeBreakState.value = eyeState
+
+          // Sync live status & pull remote lock commands from Cloud Run every 5s
+          syncWithCloudIfDue(
+            config = config,
+            summary = summary,
+            isWatchingYouTubeNow = isWatchingYouTubeNow,
+            activeAppName = activeAppName,
+            isEyeBreakActive = eyeState.isEyeBreakActive,
+            intervalMs = ACTIVE_CLOUD_SYNC_INTERVAL_MS,
+          )
+          // Refresh config after potential remote lock update
+          config = repository.currentConfig
+
+          // Update ongoing notification if watched minute or remote lock state changed
+          if (
+            summary.watchedMinutes != lastNotifiedStatusMinute ||
+              config.isRemoteLocked != lastNotifiedRemoteLocked
+          ) {
             lastNotifiedStatusMinute = summary.watchedMinutes
+            lastNotifiedRemoteLocked = config.isRemoteLocked
             try {
               val notificationManager =
                 getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -137,17 +196,19 @@ class YouTubeGuardService : Service() {
                   watchedMinutes = summary.watchedMinutes,
                   limitMinutes = config.effectiveDailyLimitMinutes,
                   remainingMinutes = summary.remainingMinutesCeil,
+                  isRemoteLocked = config.isRemoteLocked,
                 ),
               )
             } catch (_: Exception) {
-              // Ignore notification update errors on restricted OEM states
+              // Ignore OEM notification restrictions
             }
           }
 
           // Check Early Warning threshold
           val remainingMin = summary.remainingMinutesCeil
           if (
-            summary.hasUsagePermission &&
+            !config.isRemoteLocked &&
+              summary.hasUsagePermission &&
               remainingMin in 1..config.earlyWarningMinutes &&
               config.warningSentThresholdMinutes != config.effectiveDailyLimitMinutes
           ) {
@@ -157,17 +218,6 @@ class YouTubeGuardService : Service() {
               remainingMinutes = remainingMin,
             )
           }
-
-          // Update Continuous Eye-Break Session Tracker
-          val eyeState =
-            sessionTracker.onTick(
-              nowEpochMs = System.currentTimeMillis(),
-              isWatchingMonitoredApp = isWatchingYouTubeNow && !summary.isLimitReached,
-              eyeBreakEnabled = config.eyeBreakEnabled,
-              intervalMinutes = config.eyeBreakIntervalMinutes,
-              breakDurationSeconds = config.eyeBreakDurationSeconds,
-            )
-          _eyeBreakState.value = eyeState
 
           if (eyeState.isEyeBreakActive && !lastEyeBreakNotifiedActive) {
             lastEyeBreakNotifiedActive = true
@@ -180,8 +230,26 @@ class YouTubeGuardService : Service() {
             lastEyeBreakNotifiedActive = false
           }
 
-          // Enforce Overlay when watching YouTube / YouTube Kids
-          if (isWatchingYouTubeNow && summary.isLimitReached) {
+          // Enforce Overlay: Priority 1 = Parent Remote Lock, Priority 2 = Daily Limit, Priority 3 = Eye Break
+          if (isWatchingYouTubeNow && config.isRemoteLocked) {
+            if (PermissionHelper.hasOverlayPermission(this@YouTubeGuardService)) {
+              overlayController.showOrUpdate(
+                OverlayDisplayState(
+                  mode = OverlayMode.REMOTE_LOCKED,
+                  watchedMinutes = summary.watchedMinutes,
+                  limitMinutes = config.effectiveDailyLimitMinutes,
+                  youtubeMinutes = (summary.youtubeMs / 60_000L).toInt(),
+                  youtubeKidsMinutes = (summary.youtubeKidsMs / 60_000L).toInt(),
+                  remoteLockMessage = config.remoteLockMessage,
+                )
+              )
+            } else {
+              NotificationHelper.sendRemoteLockNotification(
+                context = this@YouTubeGuardService,
+                parentMessage = config.remoteLockMessage,
+              )
+            }
+          } else if (isWatchingYouTubeNow && summary.isLimitReached) {
             if (PermissionHelper.hasOverlayPermission(this@YouTubeGuardService)) {
               overlayController.showOrUpdate(
                 OverlayDisplayState(
@@ -220,6 +288,64 @@ class YouTubeGuardService : Service() {
       }
   }
 
+  private fun syncWithCloudIfDue(
+    config: com.antigravity.youtubetimeguard.data.GuardConfig,
+    summary: com.antigravity.youtubetimeguard.usage.TodayUsageSummary,
+    isWatchingYouTubeNow: Boolean,
+    activeAppName: String,
+    isEyeBreakActive: Boolean,
+    intervalMs: Long,
+  ) {
+    val nowMs = System.currentTimeMillis()
+    if (nowMs - lastCloudSyncEpochMs < intervalMs) return
+    if (config.pairCode.length != 6 || config.childDeviceToken.length < 16 || !config.isPinSet) {
+      return
+    }
+    lastCloudSyncEpochMs = nowMs
+
+    val payload =
+      ChildSyncPayload(
+        pairCode = config.pairCode,
+        childToken = config.childDeviceToken,
+        pinSalt = config.pinSalt,
+        pinHash = config.pinHash,
+        childName = config.childDisplayName,
+        youtubeMinutes = (summary.youtubeMs / 60_000L).toInt(),
+        youtubeKidsMinutes = (summary.youtubeKidsMs / 60_000L).toInt(),
+        watchedMinutes = summary.watchedMinutes,
+        dailyLimitMinutes = config.dailyLimitMinutes,
+        bonusMinutesToday = config.bonusMinutesToday,
+        effectiveLimitMinutes = config.effectiveDailyLimitMinutes,
+        isWatchingYouTube = isWatchingYouTubeNow,
+        activeAppName = activeAppName,
+        isDailyLimitReached = summary.isLimitReached,
+        isEyeBreakActive = isEyeBreakActive,
+      )
+
+    serviceScope.launch(Dispatchers.IO) {
+      when (val res = RemoteSyncClient.syncChildState(payload)) {
+        is RemoteResult.Success -> {
+          val newlyLocked =
+            repository.applyRemoteLockStateFromServer(
+              remoteLocked = res.data.remoteLocked,
+              message = res.data.remoteLockMessage,
+              lockedAtMs = res.data.remoteLockedAtMs,
+              commandVersion = res.data.commandVersion,
+            )
+          if (newlyLocked) {
+            NotificationHelper.sendRemoteLockNotification(
+              context = this@YouTubeGuardService,
+              parentMessage = res.data.remoteLockMessage,
+            )
+          }
+        }
+        is RemoteResult.Error -> {
+          // Offline / transient network error: keep enforcing last known remote lock state locally
+        }
+      }
+    }
+  }
+
   private fun stopGuardService() {
     overlayController.hide()
     _isRunning.value = false
@@ -246,6 +372,8 @@ class YouTubeGuardService : Service() {
 
     private const val ACTIVE_POLL_INTERVAL_MS = 2_500L
     private const val IDLE_POLL_INTERVAL_MS = 10_000L
+    private const val ACTIVE_CLOUD_SYNC_INTERVAL_MS = 4_500L
+    private const val IDLE_CLOUD_SYNC_INTERVAL_MS = 20_000L
 
     private val sessionTracker = ContinuousSessionTracker()
 
@@ -266,7 +394,8 @@ class YouTubeGuardService : Service() {
       val cfg = repo.currentConfig
       try {
         if (
-          cfg.isPinSet &&
+          cfg.deviceRole == DeviceRole.CHILD &&
+            cfg.isPinSet &&
             cfg.isMonitoringEnabled &&
             PermissionHelper.hasUsageStatsPermission(appContext)
         ) {

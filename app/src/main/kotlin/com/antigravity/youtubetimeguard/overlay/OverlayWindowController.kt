@@ -22,6 +22,7 @@ class OverlayWindowController(
   context: Context,
   private val onSkipEyeBreakApproved: () -> Unit,
   private val onBonusTimeGranted: () -> Unit,
+  private val onRemoteLockClearedByPin: (pin: String) -> Unit = {},
 ) {
   private val appContext = context.applicationContext
   private val themedContext = ContextThemeWrapper(appContext, R.style.Theme_YouTubeTimeGuard)
@@ -77,6 +78,15 @@ class OverlayWindowController(
                   val res = repository.verifyPin(pin)
                   if (res is PinVerifyResult.Success) {
                     onSkipEyeBreakApproved()
+                    hideInternal()
+                  }
+                  res
+                },
+                onVerifyPinAndUnlockRemote = { pin ->
+                  val res = repository.verifyPin(pin)
+                  if (res is PinVerifyResult.Success) {
+                    repository.clearRemoteLockLocallyByParentPin()
+                    onRemoteLockClearedByPin(pin)
                     hideInternal()
                   }
                   res

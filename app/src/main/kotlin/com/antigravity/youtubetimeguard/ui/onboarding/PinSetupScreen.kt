@@ -52,6 +52,7 @@ private enum class SetupStep {
 @Composable
 fun PinSetupScreen(
   onCompleteSetup: (pin: String, dailyLimitMinutes: Int) -> Unit,
+  onBackToRoleSelect: () -> Unit = {},
 ) {
   var step by remember { mutableStateOf(SetupStep.CREATE_PIN) }
   var firstPin by remember { mutableStateOf("") }
@@ -87,7 +88,7 @@ fun PinSetupScreen(
     }
 
     Text(
-      text = "Thiết lập Chế độ Phụ huynh",
+      text = "Thiết lập Máy của Con",
       style = MaterialTheme.typography.headlineSmall,
       fontWeight = FontWeight.Bold,
       textAlign = TextAlign.Center,
@@ -134,6 +135,9 @@ fun PinSetupScreen(
                 if (firstPin.isNotEmpty()) firstPin = firstPin.dropLast(1)
               },
             )
+            TextButton(onClick = onBackToRoleSelect) {
+              Text("Quay lại chọn vai trò (Máy Cha Mẹ)")
+            }
           }
         }
       }

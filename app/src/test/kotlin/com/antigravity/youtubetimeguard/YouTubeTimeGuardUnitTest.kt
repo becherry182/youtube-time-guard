@@ -174,4 +174,17 @@ class YouTubeTimeGuardUnitTest {
 
     assertEquals(20 * 60_000L, durations[yt])
   }
+
+  @Test
+  fun pairingCodeGenerator_generatesValidUnambiguousCodesAndFormatsCleanly() {
+    repeat(50) {
+      val code = com.antigravity.youtubetimeguard.remote.PairingCodeGenerator.generateCode()
+      assertEquals(6, code.length)
+      assertTrue(com.antigravity.youtubetimeguard.remote.PairingCodeGenerator.isValidCode(code))
+      assertFalse(code.contains('0') || code.contains('O') || code.contains('1') || code.contains('I'))
+    }
+    assertEquals("AB23CD", com.antigravity.youtubetimeguard.remote.PairingCodeGenerator.normalize(" ab2-3cd "))
+    assertEquals("AB2 3CD", com.antigravity.youtubetimeguard.remote.PairingCodeGenerator.formatSpaced("ab23cd"))
+    assertFalse(com.antigravity.youtubetimeguard.remote.PairingCodeGenerator.isValidCode("AB23C"))
+  }
 }

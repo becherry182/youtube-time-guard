@@ -29,9 +29,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.antigravity.youtubetimeguard.permissions.PermissionHelper
+import com.antigravity.youtubetimeguard.remote.DeviceRole
 import com.antigravity.youtubetimeguard.service.LockScreenActivity
 import com.antigravity.youtubetimeguard.ui.dashboard.DashboardScreen
 import com.antigravity.youtubetimeguard.ui.onboarding.PinSetupScreen
+import com.antigravity.youtubetimeguard.ui.onboarding.RoleSelectionScreen
+import com.antigravity.youtubetimeguard.ui.remote.RemoteParentScreen
 import com.antigravity.youtubetimeguard.ui.settings.ParentSettingsScreen
 import com.antigravity.youtubetimeguard.ui.stats.StatsScreen
 
@@ -54,6 +57,7 @@ fun GuardApp() {
     )
   val lifecycleOwner = LocalLifecycleOwner.current
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val remoteParentState by viewModel.remoteParentState.collectAsStateWithLifecycle()
 
   val notificationPermLauncher =
     rememberLauncherForActivityResult(
@@ -73,15 +77,39 @@ fun GuardApp() {
     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
 
-  if (!uiState.config.isPinSet) {
-    PinSetupScreen(
-      onCompleteSetup = { pin, dailyLimit ->
-        viewModel.completeInitialSetup(pin, dailyLimit)
-      }
+  // 1. Choose Child Device vs Parent Remote Control Device on first launch
+  if (uiState.config.deviceRole == DeviceRole.UNSET) {
+    RoleSelectionScreen(
+      onSelectRole = { role -> viewModel.selectDeviceRole(role) }
     )
     return
   }
 
+  // 2. Parent Remote Control Device Mode
+  if (uiState.config.deviceRole == DeviceRole.PARENT) {
+    RemoteParentScreen(
+      state = remoteParentState,
+      onConnect = { code, pin -> viewModel.connectToChildDevice(code, pin) },
+      onRefresh = { viewModel.refreshLinkedChildStatus() },
+      onSendLock = { locked, msg -> viewModel.sendRemoteLockCommand(locked, msg) },
+      onDisconnect = { viewModel.disconnectParentDevice() },
+      onSwitchToChildMode = { viewModel.selectDeviceRole(DeviceRole.CHILD) },
+    )
+    return
+  }
+
+  // 3. Child Device initial Parent PIN Setup
+  if (!uiState.config.isPinSet) {
+    PinSetupScreen(
+      onCompleteSetup = { pin, dailyLimit ->
+        viewModel.completeInitialSetup(pin, dailyLimit)
+      },
+      onBackToRoleSelect = { viewModel.selectDeviceRole(DeviceRole.UNSET) },
+    )
+    return
+  }
+
+  // 4. Child Device Main 3-Tab Experience
   var currentTab by rememberSaveable { mutableStateOf(AppTab.DASHBOARD) }
 
   Scaffold(
@@ -155,6 +183,7 @@ fun GuardApp() {
           },
           onChangePin = { viewModel.changeParentPin(it) },
           onResetTodayBonus = { viewModel.resetTodayBonus() },
+          onSwitchToParentRemoteMode = { viewModel.selectDeviceRole(DeviceRole.PARENT) },
         )
       }
     }

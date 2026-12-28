@@ -78,6 +78,9 @@ class LockScreenActivity : ComponentActivity() {
             if (isPreview && summary.watchedMinutes == 0) config.effectiveDailyLimitMinutes / 3
             else (summary.youtubeKidsMs / 60_000L).toInt(),
           eyeBreakRemainingSeconds = previewCountdown,
+          remoteLockMessage =
+            if (isPreview && config.remoteLockMessage.isBlank()) "Đến giờ ngủ rồi con ơi! Mai xem tiếp nhé."
+            else config.remoteLockMessage,
           isPreviewMode = isPreview,
         )
 
@@ -108,6 +111,23 @@ class LockScreenActivity : ComponentActivity() {
             if (res is PinVerifyResult.Success) {
               if (!isPreview) {
                 YouTubeGuardService.skipCurrentEyeBreak()
+              }
+              finish()
+            }
+            res
+          },
+          onVerifyPinAndUnlockRemote = { pin ->
+            val res = repository.verifyPin(pin)
+            if (res is PinVerifyResult.Success) {
+              if (!isPreview) {
+                repository.clearRemoteLockLocallyByParentPin()
+                val cfg = repository.currentConfig
+                if (cfg.pairCode.length == 6 && cfg.childDeviceToken.length >= 16) {
+                  Thread {
+                    com.antigravity.youtubetimeguard.remote.RemoteSyncClient
+                      .acknowledgeLocalPinUnlock(cfg.pairCode, cfg.childDeviceToken, pin)
+                  }.start()
+                }
               }
               finish()
             }

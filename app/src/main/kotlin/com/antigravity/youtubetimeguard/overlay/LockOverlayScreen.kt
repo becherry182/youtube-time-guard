@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.HourglassEmpty
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.RemoveRedEye
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -58,6 +59,7 @@ import com.antigravity.youtubetimeguard.ui.components.PinDotsIndicator
 enum class OverlayMode {
   DAILY_LIMIT_REACHED,
   EYE_BREAK,
+  REMOTE_LOCKED,
 }
 
 data class OverlayDisplayState(
@@ -67,6 +69,7 @@ data class OverlayDisplayState(
   val youtubeMinutes: Int = 45,
   val youtubeKidsMinutes: Int = 15,
   val eyeBreakRemainingSeconds: Int = 120,
+  val remoteLockMessage: String = "",
   val isPreviewMode: Boolean = false,
 )
 
@@ -83,6 +86,7 @@ fun LockOverlayScreen(
   onExitHome: () -> Unit,
   onVerifyPinAndGrantBonus: (pin: String, bonusMinutes: Int) -> PinVerifyResult,
   onVerifyPinAndSkipEyeBreak: (pin: String) -> PinVerifyResult,
+  onVerifyPinAndUnlockRemote: (pin: String) -> PinVerifyResult = { PinVerifyResult.Success },
   onCompleteMathBonus: () -> Boolean,
 ) {
   val gradientColors =
@@ -98,6 +102,12 @@ fun LockOverlayScreen(
           Color(0xFF0A2426),
           Color(0xFF0F3832),
           Color(0xFF0D1B22),
+        )
+      OverlayMode.REMOTE_LOCKED ->
+        listOf(
+          Color(0xFF12183B),
+          Color(0xFF2B1438),
+          Color(0xFF101324),
         )
     }
 
@@ -124,6 +134,199 @@ fun LockOverlayScreen(
           onExitHome = onExitHome,
           onVerifyPinAndSkipEyeBreak = onVerifyPinAndSkipEyeBreak,
         )
+      OverlayMode.REMOTE_LOCKED ->
+        RemoteLockContent(
+          state = state,
+          onExitHome = onExitHome,
+          onVerifyPinAndUnlockRemote = onVerifyPinAndUnlockRemote,
+        )
+    }
+  }
+}
+
+@Composable
+private fun RemoteLockContent(
+  state: OverlayDisplayState,
+  onExitHome: () -> Unit,
+  onVerifyPinAndUnlockRemote: (pin: String) -> PinVerifyResult,
+) {
+  var showPinPanel by remember { mutableStateOf(false) }
+  var pinInput by remember { mutableStateOf("") }
+  var pinError by remember { mutableStateOf<String?>(null) }
+
+  Column(
+    modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(16.dp),
+  ) {
+    if (state.isPreviewMode) {
+      Surface(
+        color = Color(0xFF90CAF9).copy(alpha = 0.22f),
+        shape = RoundedCornerShape(50),
+      ) {
+        Text(
+          text = "CHẾ ĐỘ XEM THỬ KHÓA TỪ XA",
+          color = Color(0xFFBBDEFB),
+          fontSize = 12.sp,
+          fontWeight = FontWeight.Bold,
+          modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+        )
+      }
+    }
+
+    Box(
+      modifier =
+        Modifier.size(84.dp)
+          .clip(CircleShape)
+          .background(Color(0xFFFF5252).copy(alpha = 0.20f)),
+      contentAlignment = Alignment.Center,
+    ) {
+      Icon(
+        imageVector = Icons.Filled.Security,
+        contentDescription = null,
+        tint = Color(0xFFFF8A80),
+        modifier = Modifier.size(44.dp),
+      )
+    }
+
+    Text(
+      text = "Cha mẹ đã khóa YouTube từ xa!",
+      color = Color.White,
+      fontSize = 24.sp,
+      fontWeight = FontWeight.ExtraBold,
+      textAlign = TextAlign.Center,
+    )
+
+    if (state.remoteLockMessage.isNotBlank()) {
+      Surface(
+        color = Color.White.copy(alpha = 0.12f),
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Column(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Text(
+            text = "LỜI NHẮN TỪ CHA MẸ",
+            color = Color(0xFFFFD54F),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+          )
+          Text(
+            text = "“${state.remoteLockMessage}”",
+            color = Color.White,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+            lineHeight = 26.sp,
+          )
+        }
+      }
+    } else {
+      Text(
+        text =
+          "YouTube và YouTube Kids đang tạm khóa theo yêu cầu từ điện thoại của cha mẹ. " +
+            "Hôm nay đã xem ${state.watchedMinutes}/${state.limitMinutes} phút.",
+        color = Color(0xFFD0D4DC),
+        fontSize = 14.sp,
+        textAlign = TextAlign.Center,
+        lineHeight = 20.sp,
+      )
+    }
+
+    Button(
+      onClick = onExitHome,
+      modifier = Modifier.fillMaxWidth().height(54.dp),
+      shape = RoundedCornerShape(16.dp),
+      colors =
+        ButtonDefaults.buttonColors(
+          containerColor = Color(0xFFE53935),
+          contentColor = Color.White,
+        ),
+    ) {
+      Icon(imageVector = Icons.Filled.Home, contentDescription = null)
+      Spacer(modifier = Modifier.width(8.dp))
+      Text(
+        text = if (state.isPreviewMode) "Đóng màn hình xem thử" else "Về màn hình chính",
+        fontSize = 16.sp,
+        fontWeight = FontWeight.Bold,
+      )
+    }
+
+    TextButton(onClick = { showPinPanel = !showPinPanel }) {
+      Icon(
+        imageVector = Icons.Filled.Lock,
+        contentDescription = null,
+        tint = Color(0xFFB3C5FF),
+        modifier = Modifier.size(16.dp),
+      )
+      Spacer(modifier = Modifier.width(6.dp))
+      Text(
+        text =
+          if (showPinPanel) "Ẩn khung nhập mã PIN"
+          else "Cha mẹ mở khóa trực tiếp bằng mã PIN",
+        color = Color(0xFFB3C5FF),
+      )
+    }
+
+    if (showPinPanel) {
+      Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+      ) {
+        Column(
+          modifier = Modifier.fillMaxWidth().padding(16.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Text(
+            text = "Nhập mã PIN Phụ huynh để tắt khóa từ xa",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+          )
+          PinDotsIndicator(enteredLength = pinInput.length, isError = pinError != null)
+          if (pinError != null) {
+            Text(
+              text = pinError!!,
+              color = MaterialTheme.colorScheme.error,
+              style = MaterialTheme.typography.bodySmall,
+              textAlign = TextAlign.Center,
+            )
+          }
+          NumericKeypad(
+            onDigitClick = { digit ->
+              if (pinInput.length < 4) {
+                pinError = null
+                val next = pinInput + digit
+                pinInput = next
+                if (next.length == 4) {
+                  when (val res = onVerifyPinAndUnlockRemote(next)) {
+                    is PinVerifyResult.Success -> {
+                      pinInput = ""
+                      showPinPanel = false
+                    }
+                    is PinVerifyResult.InvalidPin -> {
+                      pinInput = ""
+                      pinError = "Mã PIN không đúng (còn ${res.remainingAttempts} lần thử)"
+                    }
+                    is PinVerifyResult.LockedOut -> {
+                      pinInput = ""
+                      pinError = "Tạm khóa nhập PIN trong ${res.remainingSeconds} giây"
+                    }
+                  }
+                }
+              }
+            },
+            onBackspaceClick = {
+              if (pinInput.isNotEmpty()) pinInput = pinInput.dropLast(1)
+            },
+          )
+        }
+      }
     }
   }
 }
@@ -141,7 +344,6 @@ private fun DailyLimitLockContent(
   var pinInput by remember { mutableStateOf("") }
   var pinErrorText by remember { mutableStateOf<String?>(null) }
 
-  // Math challenge state
   val requiredStreak = config.mathDifficulty.requiredStreak
   var solvedCount by remember { mutableIntStateOf(0) }
   var currentProblem by remember(config.mathDifficulty, solvedCount) {
@@ -223,7 +425,6 @@ private fun DailyLimitLockContent(
       )
     }
 
-    // Unlock / Request More Time Options
     Row(
       modifier = Modifier.fillMaxWidth(),
       horizontalArrangement = Arrangement.spacedBy(10.dp),

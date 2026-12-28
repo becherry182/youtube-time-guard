@@ -2,8 +2,10 @@ package com.antigravity.youtubetimeguard.data
 
 import com.antigravity.youtubetimeguard.domain.MathDifficulty
 import com.antigravity.youtubetimeguard.domain.MonitoredApp
+import com.antigravity.youtubetimeguard.remote.DeviceRole
 
 data class GuardConfig(
+  val deviceRole: DeviceRole = DeviceRole.UNSET,
   val isPinSet: Boolean = false,
   val pinSalt: String = "",
   val pinHash: String = "",
@@ -25,6 +27,19 @@ data class GuardConfig(
   val bonusMinutesToday: Int = 0,
   val mathBonusUsedToday: Int = 0,
   val warningSentThresholdMinutes: Int = -1,
+  // Child remote-sync state
+  val pairCode: String = "",
+  val childDeviceToken: String = "",
+  val childDisplayName: String = "Máy của bé",
+  val isRemoteLocked: Boolean = false,
+  val remoteLockMessage: String = "",
+  val remoteLockedAtMs: Long = 0L,
+  val remoteCommandVersion: Long = 0L,
+  val localClearedCommandVersion: Long = -1L,
+  val lastRemoteSyncMs: Long = 0L,
+  // Parent remote-controller linked credentials
+  val parentLinkedPairCode: String = "",
+  val parentLinkedPin: String = "",
 ) {
   val effectiveDailyLimitMinutes: Int
     get() = (dailyLimitMinutes + bonusMinutesToday).coerceAtLeast(1)
@@ -34,6 +49,9 @@ data class GuardConfig(
 
   val canUseMathBonusToday: Boolean
     get() = allowMathBonus && mathBonusUsedToday < maxMathBonusPerDay
+
+  val hasLinkedChildInParentMode: Boolean
+    get() = parentLinkedPairCode.length == 6 && parentLinkedPin.length == 4
 
   fun activeMonitoredPackages(): Set<String> {
     val result = mutableSetOf<String>()
